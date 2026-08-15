@@ -15,7 +15,7 @@ const stores = [
   },
   {
     name: "Reliance Digital",
-    url: "https://www.reliancedigital.in/search?q=PS5%20Slim%20Disc"
+    url: "https://www.reliancedigital.in/product/sony-playstation-ps5-slim-console-luh1rv-7537998"
   },
   {
     name: "Vijay Sales",
@@ -23,42 +23,104 @@ const stores = [
   },
   {
     name: "Sony / ShopAtSC",
-    url: "https://shopatsc.com/collections/playstation-5-console"
+    url: "https://shopatsc.com/products/ps5-standard-e-chassis-arv"
   }
 ];
 
 const RETRIES = 2;
 const TIMEOUT = 45000;
 
-function detectStock(text) {
-  const t = text.toLowerCase();
+function normalize(text) {
+  return text.toLowerCase().replace(/\s+/g, " ");
+}
 
-  // Strong "out of stock" signals
+async function detectStock(page, store) {
+  const body = normalize(
+    await page.locator("body").innerText({ timeout: 15000 })
+  );
+
+  // Very strong unavailable signals
   const unavailable = [
     "out of stock",
-    "sold out",
     "currently unavailable",
+    "sold out",
     "notify me",
     "coming soon"
   ];
 
   // Strong purchase signals
-  const available = [
+  const purchaseSignals = [
     "add to cart",
-    "buy now",
     "add to bag",
-    "in stock",
+    "buy now",
+    "proceed to buy",
     "available for delivery"
   ];
 
-  const hasUnavailable = unavailable.some(x => t.includes(x));
-  const hasAvailable = available.some(x => t.includes(x));
+  // First check for obvious unavailable states.
+  const hasUnavailable = unavailable.some(x => body.includes(x));
 
-  if (hasAvailable && !hasUnavailable) {
+  // Look at actual visible buttons as well.
+  let buttons = [];
+
+  try {
+    buttons = await page.locator("button").allInnerTexts();
+  } catch {}
+
+  const buttonText = normalize(buttons.join(" "));
+
+  const hasPurchaseButton =
+    purchaseSignals.some(x => buttonText.includes(x));
+
+  const hasPurchaseText =
+    purchaseSignals.some(x => body.includes(x));
+
+  // Amazon often has a specific availability area.
+  if (store.name === "Amazon India") {
+    const amazonAvailable =
+      body.includes("in stock") ||
+      body.includes("add to cart") ||
+      body.includes("buy now");
+
+    const amazonUnavailable =
+      body.includes("currently unavailable") ||
+      body.includes("temporarily out of stock");
+
+    if (amazonAvailable && !amazonUnavailable) {
+      return "IN_STOCK";
+    }
+
+    if (amazonUnavailable) {
+      return "OUT_OF_STOCK";
+    }
+  }
+
+  // Sony / ShopAtSC has particularly useful wording.
+  if (store.name === "Sony / ShopAtSC") {
+    if (
+      body.includes("add to cart") ||
+      body.includes("buy now") ||
+      buttonText.includes("add to cart") ||
+      buttonText.includes("buy now")
+    ) {
+      return "IN_STOCK";
+    }
+
+    if (
+      body.includes("notify me") ||
+      body.includes("out of stock")
+    ) {
+      return "OUT_OF_STOCK";
+    }
+  }
+
+  // Strong purchase signal wins if there isn't a conflicting
+  // unavailable signal.
+  if ((hasPurchaseButton || hasPurchaseText) && !hasUnavailable) {
     return "IN_STOCK";
   }
 
-  if (hasUnavailable && !hasAvailable) {
+  if (hasUnavailable && !hasPurchaseButton && !hasPurchaseText) {
     return "OUT_OF_STOCK";
   }
 
@@ -67,23 +129,23 @@ function detectStock(text) {
 
 async function checkStore(browser, store) {
   for (let attempt = 1; attempt <= RETRIES; attempt++) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({
+      locale: "en-IN"
+    });
 
     try {
-      console.log(`Checking ${store.name} (attempt ${attempt}/${RETRIES})...`);
+      console.log(
+        `Checking ${store.name} (attempt ${attempt}/${RETRIES})...`
+      );
 
       await page.goto(store.url, {
         waitUntil: "domcontentloaded",
         timeout: TIMEOUT
       });
 
-      await page.waitForTimeout(3000);
+      await page.waitForTimeout(4000);
 
-      const text = await page.locator("body").innerText({
-        timeout: 15000
-      });
-
-      const state = detectStock(text);
+      const state = await detectStock(page, store);
 
       console.log(`${store.name}: ${state}`);
 
@@ -94,7 +156,7 @@ async function checkStore(browser, store) {
 
     } catch (error) {
       console.log(
-        `${store.name}: CHECK FAILED - ${error.message}`
+        `${store.name}: CHECK_FAILED - ${error.message}`
       );
 
       if (attempt === RETRIES) {
@@ -114,14 +176,17 @@ async function sendAlert(store) {
   const topic = process.env.NTFY_TOPIC;
 
   if (!topic) {
-    console.log("NTFY_TOPIC is not configured.");
+    console.log("❌ NTFY_TOPIC is not configured.");
     return;
   }
 
   const message =
-    `🎮 PS5 Slim Disc stock may be available!\n\n` +
-    `Store: ${store.name}\n\n` +
-    `Open the store and verify availability immediately:\n` +
+    `🎮 PS5 SLIM DISC STOCK ALERT\n\n` +
+    `Store: ${store.name}\n` +
+    `Model: PS5 Slim Disc 1TB\n` +
+    `Reference MRP: ₹69,990\n\n` +
+    `⚠️ Possible stock detected.\n` +
+    `Open the store and verify immediately:\n` +
     `${store.url}`;
 
   try {
@@ -139,15 +204,17 @@ async function sendAlert(store) {
     );
 
     if (response.ok) {
-      console.log(`🔔 Notification sent for ${store.name}`);
+      console.log(`🔔 Notification sent: ${store.name}`);
     } else {
       console.log(
-        `Notification failed: HTTP ${response.status}`
+        `❌ Notification failed: HTTP ${response.status}`
       );
     }
 
   } catch (error) {
-    console.log(`Notification error: ${error.message}`);
+    console.log(
+      `❌ Notification error: ${error.message}`
+    );
   }
 }
 
@@ -155,11 +222,12 @@ const browser = await chromium.launch({
   headless: true
 });
 
-console.log("=================================");
-console.log("🎮 PS5 SLIM DISC STOCK CHECK");
-console.log("=================================");
+console.log("======================================");
+console.log("🎮 PS5 SLIM DISC STOCK WATCHER");
+console.log("======================================");
 
 for (const store of stores) {
+
   const result = await checkStore(browser, store);
 
   if (result.state === "IN_STOCK") {
@@ -167,21 +235,21 @@ for (const store of stores) {
     await sendAlert(store);
   }
 
-  if (result.state === "OUT_OF_STOCK") {
+  else if (result.state === "OUT_OF_STOCK") {
     console.log(`❌ No stock: ${result.store}`);
   }
 
-  if (result.state === "UNKNOWN") {
-    console.log(`⚠️ Unclear availability: ${result.store}`);
+  else if (result.state === "UNKNOWN") {
+    console.log(`🟡 Unclear availability: ${result.store}`);
   }
 
-  if (result.state === "CHECK_FAILED") {
+  else if (result.state === "CHECK_FAILED") {
     console.log(`⚠️ Could not check: ${result.store}`);
   }
 }
 
 await browser.close();
 
-console.log("=================================");
+console.log("======================================");
 console.log("✅ Stock check finished");
-console.log("=================================");
+console.log("======================================");
