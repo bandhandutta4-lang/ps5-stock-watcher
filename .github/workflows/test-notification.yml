@@ -1,0 +1,20 @@
+name: Test PS5 Notification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send test notification
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          curl \
+            -H "Title: 🎮 PS5 Stock Watcher Test" \
+            -H "Priority: high" \
+            -H "Tags: video_game,white_check_mark" \
+            -d "Your PS5 Stock Watcher notifications are working! 🎉" \
+            "https://ntfy.sh/${NTFY_TOPIC}"
