@@ -1,0 +1,11 @@
+{
+  "name": "ps5-stock-checker",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "check": "node checker.js"
+  },
+  "dependencies": {
+    "playwright": "^1.55.0"
+  }
+}
